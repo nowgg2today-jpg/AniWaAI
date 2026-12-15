@@ -14,6 +14,40 @@ if (!globalThis.File && globalThis.Blob) {
     }
   };
 }
+if (!Promise.withResolvers) {
+  Promise.withResolvers = function () {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+}
+if (!Array.prototype.toSorted) {
+  Array.prototype.toSorted = function (cmp) { return [...this].sort(cmp); };
+}
+if (!Array.prototype.toReversed) {
+  Array.prototype.toReversed = function () { return [...this].reverse(); };
+}
+if (!Object.groupBy) {
+  Object.groupBy = function (items, cb) {
+    const out = Object.create(null);
+    let i = 0;
+    for (const item of items) {
+      const key = cb(item, i++);
+      (out[key] || (out[key] = [])).push(item);
+    }
+    return out;
+  };
+}
+if (typeof AbortSignal !== 'undefined' && !AbortSignal.any) {
+  AbortSignal.any = function (signals) {
+    const ac = new AbortController();
+    for (const s of signals) {
+      if (s.aborted) { ac.abort(s.reason); return ac.signal; }
+      s.addEventListener('abort', () => ac.abort(s.reason), { once: true });
+    }
+    return ac.signal;
+  };
+}
 
 const fs = require('fs');
 const path = require('path');
@@ -38,12 +72,13 @@ const { Server } = require('socket.io');
 const pino = require('pino');
 const QRCode = require('qrcode');
 const yts = require('yt-search');
-const {
-  default: makeWASocket,
-  useMultiFileAuthState,
-  DisconnectReason,
-  fetchLatestBaileysVersion
-} = require('@whiskeysockets/baileys');
+let baileysMod = null;
+async function getBaileys() {
+  if (!baileysMod) {
+    baileysMod = await import('baileys');
+  }
+  return baileysMod;
+}
 
 const PORT = process.env.PORT || 3000;
 const CHARS_PATH = path.join(__dirname, 'characters.json');
@@ -247,65 +282,116 @@ async function downloadYouTubeMp3Buffer(queryOrUrl) {
   return { buffer, title, duration };
 }
 
-async function startWhatsApp(pairingPhone = null) {
+const AUTH_DIR = path.join(__dirname, 'auth_info_baileys');
+
+function clearAuthDir() {
+  try {
+    if (fs.existsSync(AUTH_DIR)) {
+      fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+    }
+  } catch (e) {}
+}
+
+async function startWhatsApp(pairingPhone = null, resetAuth = false) {
   if (sock) {
     try { sock.end(undefined); } catch (e) {}
     sock = null;
   }
 
+  let cleanPhone = pairingPhone ? String(pairingPhone).replace(/\D/g, '') : null;
+  if (cleanPhone && cleanPhone.startsWith('00')) {
+    cleanPhone = cleanPhone.slice(2);
+  }
+  if (pairingPhone && (!cleanPhone || cleanPhone.length < 10 || cleanPhone.startsWith('0'))) {
+    const errMsg = 'Enter full number with country code, digits only (e.g. 2250575051717).';
+    emitLog(`Pairing error: ${errMsg}`);
+    io.emit('pairing-error', errMsg);
+    return;
+  }
+
+  if (resetAuth) {
+    clearAuthDir();
+  }
+
   waStatus = 'connecting';
   currentQrDataUrl = null;
   io.emit('wa-status', { status: waStatus, user: null, qr: null });
-  emitLog('Starting WhatsApp Multi-Device connection...');
+  emitLog(cleanPhone ? `Starting WhatsApp pairing for +${cleanPhone}...` : 'Starting WhatsApp Multi-Device connection...');
 
-  const { state, saveCreds } = await useMultiFileAuthState(path.join(__dirname, 'auth_info_baileys'));
-  const { version } = await fetchLatestBaileysVersion();
+  const baileys = await getBaileys();
+  const makeWASocket = baileys.default?.default || baileys.default || baileys.makeWASocket;
+  const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers } = baileys;
 
-  sock = makeWASocket({
-    version,
+  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+  let version;
+  try {
+    const latest = await fetchLatestBaileysVersion();
+    version = latest?.version;
+  } catch (e) {
+    emitLog(`Version check skipped, using built-in WA Web version.`);
+  }
+
+  const socketOpts = {
     logger: pino({ level: 'silent' }),
     auth: state,
-    printQRInTerminal: false,
-    keepAliveIntervalMs: 15000
-  });
+    browser: Browsers.ubuntu('Chrome'),
+    keepAliveIntervalMs: 15000,
+    markOnlineOnConnect: false
+  };
+  if (version) socketOpts.version = version;
+
+  sock = makeWASocket(socketOpts);
 
   const mySock = sock;
+  let pairingRequested = false;
   sock.ev.on('creds.update', saveCreds);
-
-  if (pairingPhone && !state.creds.registered) {
-    setTimeout(async () => {
-      try {
-        const cleanPhone = pairingPhone.replace(/\D/g, '');
-        const code = await mySock.requestPairingCode(cleanPhone);
-        emitLog(`Pairing code generated for ${cleanPhone}: ${code}`);
-        io.emit('pairing-code', code);
-      } catch (err) {
-        emitLog(`Pairing code error: ${err.message}`);
-        io.emit('pairing-error', err.message);
-      }
-    }, 2000);
-  }
 
   sock.ev.on('connection.update', async (update) => {
     if (sock !== mySock) return;
     const { connection, lastDisconnect, qr } = update;
-    if (qr && !pairingPhone) {
-      waStatus = 'qr';
-      currentQrDataUrl = await QRCode.toDataURL(qr);
-      io.emit('wa-status', { status: waStatus, user: null, qr: currentQrDataUrl });
-      emitLog('QR Code ready.');
+
+    if (qr) {
+      if (cleanPhone && !state.creds.registered && !pairingRequested) {
+        pairingRequested = true;
+        try {
+          const code = await mySock.requestPairingCode(cleanPhone);
+          const formatted = code?.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
+          emitLog(`Pairing code ready for +${cleanPhone}: ${formatted}`);
+          io.emit('pairing-code', formatted);
+        } catch (err) {
+          emitLog(`Pairing code error: ${err.message}`);
+          io.emit('pairing-error', err.message);
+        }
+      } else if (!cleanPhone) {
+        waStatus = 'qr';
+        currentQrDataUrl = await QRCode.toDataURL(qr);
+        io.emit('wa-status', { status: waStatus, user: null, qr: currentQrDataUrl });
+        emitLog('QR Code ready.');
+      }
     }
+
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
-      const shouldReconnect = code !== DisconnectReason.loggedOut;
+      const isFatalAuth = code === DisconnectReason.loggedOut || code === 401 || code === 405;
+      if (isFatalAuth) {
+        clearAuthDir();
+      }
+      const shouldReconnect = !isFatalAuth;
       waStatus = 'disconnected';
       connectedUser = null;
       io.emit('wa-status', { status: waStatus, user: null, qr: null });
-      emitLog(`Connection closed (code ${code}). Reconnect: ${shouldReconnect}`);
-      if (shouldReconnect) startWhatsApp();
+      emitLog(`Connection closed (code ${code || 'unknown'}). Reconnect: ${shouldReconnect}`);
+      if (shouldReconnect) {
+        setTimeout(() => {
+          if (sock === mySock || sock === null) {
+            startWhatsApp(state.creds.registered ? null : cleanPhone, false);
+          }
+        }, 2500);
+      }
     } else if (connection === 'open') {
       waStatus = 'connected';
       currentQrDataUrl = null;
+      cleanPhone = null;
       connectedUser = mySock.user;
       io.emit('wa-status', { status: waStatus, user: connectedUser, qr: null });
       emitLog(`Connected to WhatsApp as ${connectedUser?.id?.split(':')[0] || 'Bot'}!`);
@@ -624,9 +710,11 @@ app.post('/api/characters', (req, res) => {
 io.on('connection', (socket) => {
   socket.emit('wa-status', { status: waStatus, user: connectedUser, qr: currentQrDataUrl });
   socket.on('connect-qr', () => {
-    if (waStatus !== 'connected') startWhatsApp(null);
+    if (waStatus !== 'connected') startWhatsApp(null, true);
   });
-  socket.on('connect-pairing', (phone) => startWhatsApp(phone));
+  socket.on('connect-pairing', (phone) => {
+    if (waStatus !== 'connected') startWhatsApp(phone, true);
+  });
 });
 
 server.on('error', (e) => recordBootError('ServerErr', e));

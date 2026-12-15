@@ -22,10 +22,10 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Set up Node.js 18
+      - name: Set up Node.js 20
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '20'
 
       - name: Install & Pack Node.js bot engine
         working-directory: app/src/main/assets
@@ -59,11 +59,11 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk AniWaAI-v1.3.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk AniWaAI-v1.4.apk
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.3-${{ github.run_number }}
-          name: AniWa AI v1.3 (Build ${{ github.run_number }})
-          files: AniWaAI-v1.3.apk
+          tag_name: v1.4-${{ github.run_number }}
+          name: AniWa AI v1.4 (Build ${{ github.run_number }})
+          files: AniWaAI-v1.4.apk

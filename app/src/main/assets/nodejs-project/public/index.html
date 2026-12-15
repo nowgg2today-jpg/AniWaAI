@@ -23,11 +23,12 @@
       <div class="space-y-2">
         <label class="block text-xs text-[#aebac1]">Option A — 8-Digit Pairing Code (Best on 1 Phone)</label>
         <div class="flex gap-2">
-          <input id="pair-phone" type="tel" placeholder="Phone with country code (e.g. 2250700000000)" class="flex-1 px-3 py-2 rounded-xl bg-[#111b21] border border-white/10 text-sm text-white" />
+          <input id="pair-phone" type="tel" placeholder="Country code + number (e.g. 2250575051717)" class="flex-1 px-3 py-2 rounded-xl bg-[#111b21] border border-white/10 text-sm text-white" />
           <button id="pair-btn" class="px-4 py-2 rounded-xl bg-[#00a884] text-[#0b141a] font-bold text-sm">Get Code</button>
         </div>
+        <p class="text-[11px] text-[#8696a0]">Digits only with country code, no + or spaces (e.g. 2250575051717).</p>
         <div id="pair-code-box" class="hidden p-3 rounded-xl bg-[#111b21] border border-[#00a884]/40 text-center">
-          <div class="text-xs text-[#8696a0]">Enter this in WhatsApp &rarr; Linked Devices &rarr; Link with phone number:</div>
+          <div id="pair-code-hint" class="text-xs text-[#8696a0]">Enter this in WhatsApp &rarr; Linked Devices &rarr; Link with phone number:</div>
           <div id="pair-code-val" class="text-2xl font-mono font-bold tracking-widest text-[#00a884] mt-1"></div>
         </div>
       </div>
@@ -79,6 +80,7 @@
       if (data.status === 'connected') {
         pill.textContent = 'Connected: ' + (data.user?.id?.split(':')[0] || 'WhatsApp');
         pill.className = 'px-3 py-1 rounded-full text-xs font-bold bg-[#00a884]/20 text-[#00a884]';
+        $('pair-code-box').classList.add('hidden');
         $('qr-box').innerHTML = '<div class="text-[#00a884] font-bold">WhatsApp Connected! Add this number to any group and type .menu</div>';
       } else if (data.status === 'qr' && data.qr) {
         pill.textContent = 'Scan QR Code';
@@ -99,7 +101,15 @@
     socket.on('wa-status', renderStatus);
     socket.on('pairing-code', (code) => {
       $('pair-code-box').classList.remove('hidden');
+      $('pair-code-hint').textContent = 'Enter this in WhatsApp → Linked Devices → Link with phone number:';
+      $('pair-code-val').className = 'text-2xl font-mono font-bold tracking-widest text-[#00a884] mt-1';
       $('pair-code-val').textContent = code;
+    });
+    socket.on('pairing-error', (msg) => {
+      $('pair-code-box').classList.remove('hidden');
+      $('pair-code-hint').textContent = 'Pairing error:';
+      $('pair-code-val').className = 'text-sm font-mono font-semibold text-rose-400 mt-1';
+      $('pair-code-val').textContent = msg;
     });
     socket.on('bot-log', (line) => {
       $('logs').textContent += ( $('logs').textContent ? '\n' : '' ) + line;
@@ -108,7 +118,12 @@
 
     $('pair-btn').addEventListener('click', () => {
       const phone = $('pair-phone').value.trim();
-      if (phone) socket.emit('connect-pairing', phone);
+      if (!phone) return;
+      $('pair-code-box').classList.remove('hidden');
+      $('pair-code-hint').textContent = 'Requesting fresh pairing code from WhatsApp...';
+      $('pair-code-val').className = 'text-sm font-mono text-amber-300 mt-1';
+      $('pair-code-val').textContent = 'Please wait...';
+      socket.emit('connect-pairing', phone);
     });
     $('qr-btn').addEventListener('click', () => socket.emit('connect-qr'));
     $('save-key-btn').addEventListener('click', async () => {
