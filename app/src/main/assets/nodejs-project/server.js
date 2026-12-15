@@ -1,10 +1,23 @@
 process.chdir(__dirname);
-process.on('uncaughtException', (e) => console.error('[Err]', e.message));
-process.on('unhandledRejection', (e) => console.error('[Rej]', e?.message || e));
+if (!globalThis.crypto) {
+  globalThis.crypto = require('crypto').webcrypto;
+}
 
-require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
+const BOOT_ERR_FILE = path.join(__dirname, 'boot_error.txt');
+try { if (fs.existsSync(BOOT_ERR_FILE)) fs.unlinkSync(BOOT_ERR_FILE); } catch (e) {}
+
+function recordBootError(tag, err) {
+  const msg = `${tag}: ${err?.stack || err?.message || err}`;
+  console.error(msg);
+  try { fs.writeFileSync(BOOT_ERR_FILE, msg.slice(0, 600), 'utf8'); } catch (e) {}
+}
+
+process.on('uncaughtException', (e) => recordBootError('Err', e));
+process.on('unhandledRejection', (e) => recordBootError('Rej', e));
+
+require('dotenv').config();
 const http = require('http');
 const { execFile } = require('child_process');
 const express = require('express');
@@ -89,7 +102,7 @@ function findCharacter(query) {
 async function generateCharacterReply(char, jid, senderName, userText) {
   const ai = getAiClient();
   if (!ai) {
-    return `(Gemini API key not set yet — open the AniWa Web Dashboard to add your free Gemini API key!)`;
+    return `(Gemini API key not set yet — paste your free Gemini API key in box 2 above!)`;
   }
 
   const state = getState(jid);
@@ -141,10 +154,8 @@ function buildMainMenu(isGroup) {
     `• *.create Name | Anime | Bio* — New character`,
     `• *.reset* — Clear AI memory`,
     ``,
-    `*MUSIC & YOUTUBE MP3*`,
-    `• *.play <song name>* — Search & send MP3`,
-    `• *.ytmp3 <url or song>* — Download YouTube MP3`,
-    `• *.song <song name>* — Alias for .play`,
+    `*MUSIC & YOUTUBE*`,
+    `• *.play <song name>* — Search YouTube / MP3`,
     ``,
     `*GROUP & ADMIN MENU*`,
     `• *.admins* — List & tag all group admins`,
@@ -195,9 +206,7 @@ async function downloadYouTubeMp3Buffer(queryOrUrl) {
 
 async function startWhatsApp(pairingPhone = null) {
   if (sock) {
-    try {
-      sock.end(undefined);
-    } catch (e) {}
+    try { sock.end(undefined); } catch (e) {}
     sock = null;
   }
 
@@ -241,7 +250,7 @@ async function startWhatsApp(pairingPhone = null) {
       waStatus = 'qr';
       currentQrDataUrl = await QRCode.toDataURL(qr);
       io.emit('wa-status', { status: waStatus, user: null, qr: currentQrDataUrl });
-      emitLog('QR Code ready — scan it in the Web Dashboard or WhatsApp Linked Devices.');
+      emitLog('QR Code ready.');
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
@@ -297,13 +306,12 @@ async function startWhatsApp(pairingPhone = null) {
       if (sent?.key?.id) sentMsgCharacterMap.set(sent.key.id, char.id);
     };
 
-    // Commands with ".", "/", or "!"
     if (text.startsWith('.') || text.startsWith('/') || text.startsWith('!')) {
       const [rawCmd, ...rest] = text.slice(1).split(/\s+/);
       const cmd = rawCmd.toLowerCase();
       const arg = rest.join(' ').trim();
 
-      emitLog(`Command "${cmd}" from ${senderName} in ${isGroup ? 'Group' : 'DM'}`);
+      emitLog(`Command "${cmd}" from ${senderName}`);
 
       if (cmd === 'menu' || cmd === 'help' || cmd === 'start') {
         await mySock.sendMessage(jid, { text: buildMainMenu(isGroup) }, { quoted: msg });
@@ -323,19 +331,11 @@ async function startWhatsApp(pairingPhone = null) {
       if (cmd === 'list' || cmd === 'characters' || cmd === 'roster') {
         const lines = characters.map((c) => {
           const active = isGroup
-            ? chatState.groupChars.includes(c.id)
-              ? ' [In Group]'
-              : ''
-            : chatState.dmCharId === c.id
-            ? ' [Active]'
-            : '';
+            ? chatState.groupChars.includes(c.id) ? ' [In Group]' : ''
+            : chatState.dmCharId === c.id ? ' [Active]' : '';
           return `• *${c.name}* (\`${c.id}\`) — ${c.anime}${active}`;
         });
-        await mySock.sendMessage(
-          jid,
-          { text: `*Anime AI Characters:*\n\n${lines.join('\n')}` },
-          { quoted: msg }
-        );
+        await mySock.sendMessage(jid, { text: `*Anime AI Characters:*\n\n${lines.join('\n')}` }, { quoted: msg });
         return;
       }
 
@@ -424,30 +424,23 @@ async function startWhatsApp(pairingPhone = null) {
 
       if (cmd === 'play' || cmd === 'ytmp3' || cmd === 'song') {
         if (!arg) {
-          await mySock.sendMessage(jid, { text: `Usage: *.play <song name or YouTube URL>*` }, { quoted: msg });
+          await mySock.sendMessage(jid, { text: `Usage: *.play <song name>*` }, { quoted: msg });
           return;
         }
-        await mySock.sendMessage(jid, { text: `Searching & preparing MP3 for *"${arg}"*...` }, { quoted: msg });
         try {
-          const { buffer, title, duration } = await downloadYouTubeMp3Buffer(arg);
+          const { buffer, title } = await downloadYouTubeMp3Buffer(arg);
           await mySock.sendMessage(
             jid,
-            {
-              audio: buffer,
-              mimetype: 'audio/mpeg',
-              fileName: `${title.replace(/[^a-z0-9 ]/gi, '')}.mp3`,
-              ptt: false
-            },
+            { audio: buffer, mimetype: 'audio/mpeg', fileName: `${title.replace(/[^a-z0-9 ]/gi, '')}.mp3`, ptt: false },
             { quoted: msg }
           );
-          emitLog(`Sent MP3: ${title} (${duration})`);
         } catch (err) {
-          emitLog(`YouTube MP3 error: ${err.message}`);
-          await mySock.sendMessage(
-            jid,
-            { text: `Could not download MP3 right now: ${err.message}` },
-            { quoted: msg }
-          );
+          const search = await yts(arg).catch(() => null);
+          const v = search?.videos?.[0];
+          const fallback = v
+            ? `*${v.title}* (${v.timestamp})\n${v.url}\n_(Direct MP3 download requires yt-dlp on a cloud/PC host.)_`
+            : `Could not fetch "${arg}": ${err.message}`;
+          await mySock.sendMessage(jid, { text: fallback }, { quoted: msg });
         }
         return;
       }
@@ -457,11 +450,7 @@ async function startWhatsApp(pairingPhone = null) {
         const admins = meta.participants.filter((p) => p.admin);
         const mentions = admins.map((a) => a.id);
         const listText = admins.map((a, i) => `${i + 1}. @${a.id.split('@')[0]} (${a.admin})`).join('\n');
-        await mySock.sendMessage(
-          jid,
-          { text: `*Group Admins — ${meta.subject}*\n\n${listText}`, mentions },
-          { quoted: msg }
-        );
+        await mySock.sendMessage(jid, { text: `*Group Admins — ${meta.subject}*\n\n${listText}`, mentions }, { quoted: msg });
         return;
       }
 
@@ -480,9 +469,7 @@ async function startWhatsApp(pairingPhone = null) {
         const activeBots = chatState.groupChars.length ? chatState.groupChars.join(', ') : 'None yet (.add gojo)';
         await mySock.sendMessage(
           jid,
-          {
-            text: `*Group Info*\n• Name: ${meta.subject}\n• Members: ${meta.participants.length}\n• Admins: ${adminsCount}\n• Chatbot Mode: ${chatState.chatbotOn ? 'ON' : 'OFF'}\n• Active Anime AIs: ${activeBots}`
-          },
+          { text: `*Group Info*\n• Name: ${meta.subject}\n• Members: ${meta.participants.length}\n• Admins: ${adminsCount}\n• Chatbot Mode: ${chatState.chatbotOn ? 'ON' : 'OFF'}\n• Active Anime AIs: ${activeBots}` },
           { quoted: msg }
         );
         return;
@@ -519,7 +506,6 @@ async function startWhatsApp(pairingPhone = null) {
       }
     }
 
-    // Group routing: @mention, reply to character, or .chatbot on auto-reply
     if (isGroup) {
       let targetChar = null;
       let cleanText = text;
@@ -537,9 +523,7 @@ async function startWhatsApp(pairingPhone = null) {
         targetChar = characters.find((c) => c.id === charId) || null;
       }
       if (!targetChar && chatState.chatbotOn && !msg.key.fromMe) {
-        const id =
-          chatState.groupChars[Math.floor(Math.random() * chatState.groupChars.length)] ||
-          characters[0]?.id;
+        const id = chatState.groupChars[Math.floor(Math.random() * chatState.groupChars.length)] || characters[0]?.id;
         targetChar = characters.find((c) => c.id === id) || null;
       }
       if (targetChar) {
@@ -549,7 +533,6 @@ async function startWhatsApp(pairingPhone = null) {
       return;
     }
 
-    // 1-on-1 DM routing
     const dmChar = characters.find((c) => c.id === chatState.dmCharId) || characters[0];
     if (dmChar) {
       const reply = await generateCharacterReply(dmChar, jid, senderName, text);
@@ -603,7 +586,8 @@ io.on('connection', (socket) => {
   socket.on('connect-pairing', (phone) => startWhatsApp(phone));
 });
 
-server.listen(PORT, () => {
-  emitLog(`AniWa Full App running at http://localhost:${PORT}`);
+server.on('error', (e) => recordBootError('ServerErr', e));
+server.listen(PORT, '127.0.0.1', () => {
+  emitLog(`AniWa Full App running at http://127.0.0.1:${PORT}`);
   startWhatsApp().catch((e) => emitLog(`Startup error: ${e.message}`));
 });

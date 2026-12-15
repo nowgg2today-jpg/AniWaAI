@@ -33,7 +33,7 @@ class NodeService : Service() {
 
         private const val CHANNEL_ID = "aniwa_bot_channel"
         private const val NOTIF_ID = 1001
-        private const val ASSET_VERSION = "v2.1.1"
+        private const val ASSET_VERSION = "v2.1.2"
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -72,7 +72,12 @@ class NodeService : Service() {
                     statusText = "Starting WhatsApp & AI server..."
                     val entry = File(nodeDir, "server.js").absolutePath
                     val code = startNodeWithArguments(arrayOf("node", entry))
-                    statusText = "Engine stopped (code $code)"
+                    val errFile = File(nodeDir, "boot_error.txt")
+                    statusText = if (errFile.exists()) {
+                        "Error (code $code): ${errFile.readText()}"
+                    } else {
+                        "Engine stopped (code $code)"
+                    }
                 } catch (e: Exception) {
                     statusText = "Startup error: ${e.message}"
                 }
