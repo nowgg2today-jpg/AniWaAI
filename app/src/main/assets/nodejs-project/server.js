@@ -1,4 +1,27 @@
 process.chdir(__dirname);
+if (typeof globalThis.TextDecoder === 'function') {
+  const NativeTextDecoder = globalThis.TextDecoder;
+  let supportsFatal = true;
+  try {
+    new NativeTextDecoder('utf-8', { fatal: true });
+  } catch (e) {
+    supportsFatal = false;
+  }
+  if (!supportsFatal) {
+    class PatchedTextDecoder extends NativeTextDecoder {
+      constructor(label = 'utf-8', options) {
+        if (options && 'fatal' in options) {
+          const { fatal, ...rest } = options;
+          super(label, rest);
+        } else {
+          super(label, options);
+        }
+      }
+    }
+    globalThis.TextDecoder = PatchedTextDecoder;
+    try { require('util').TextDecoder = PatchedTextDecoder; } catch (e) {}
+  }
+}
 if (!globalThis.crypto) {
   globalThis.crypto = require('crypto').webcrypto;
 }
