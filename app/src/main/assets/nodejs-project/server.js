@@ -57,6 +57,7 @@ try { if (fs.existsSync(BOOT_ERR_FILE)) fs.unlinkSync(BOOT_ERR_FILE); } catch (e
 function recordBootError(tag, err) {
   const msg = `${tag}: ${err?.stack || err?.message || err}`;
   console.error(msg);
+  try { emitLog(msg); } catch (e) {}
   try { fs.writeFileSync(BOOT_ERR_FILE, msg.slice(0, 600), 'utf8'); } catch (e) {}
 }
 
@@ -292,7 +293,13 @@ function clearAuthDir() {
   } catch (e) {}
 }
 
+let pairingTimeout = null;
+
 async function startWhatsApp(pairingPhone = null, resetAuth = false) {
+  if (pairingTimeout) {
+    clearTimeout(pairingTimeout);
+    pairingTimeout = null;
+  }
   if (sock) {
     try { sock.end(undefined); } catch (e) {}
     sock = null;
@@ -309,94 +316,120 @@ async function startWhatsApp(pairingPhone = null, resetAuth = false) {
     return;
   }
 
-  if (resetAuth) {
-    clearAuthDir();
-  }
-
-  waStatus = 'connecting';
-  currentQrDataUrl = null;
-  io.emit('wa-status', { status: waStatus, user: null, qr: null });
-  emitLog(cleanPhone ? `Starting WhatsApp pairing for +${cleanPhone}...` : 'Starting WhatsApp Multi-Device connection...');
-
-  const baileys = await getBaileys();
-  const makeWASocket = baileys.default?.default || baileys.default || baileys.makeWASocket;
-  const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers } = baileys;
-
-  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  let version;
+  let mySock, state, saveCreds;
   try {
-    const latest = await fetchLatestBaileysVersion();
-    version = latest?.version;
-  } catch (e) {
-    emitLog(`Version check skipped, using built-in WA Web version.`);
-  }
+    if (resetAuth) {
+      clearAuthDir();
+    }
 
-  const socketOpts = {
-    logger: pino({ level: 'silent' }),
-    auth: state,
-    browser: Browsers.ubuntu('Chrome'),
-    keepAliveIntervalMs: 15000,
-    markOnlineOnConnect: false
-  };
-  if (version) socketOpts.version = version;
+    waStatus = 'connecting';
+    currentQrDataUrl = null;
+    io.emit('wa-status', { status: waStatus, user: null, qr: null });
+    emitLog(cleanPhone ? `Starting WhatsApp pairing for +${cleanPhone}...` : 'Starting WhatsApp Multi-Device connection...');
 
-  sock = makeWASocket(socketOpts);
+    const baileys = await getBaileys();
+    const makeWASocket = baileys.default?.default || baileys.default || baileys.makeWASocket;
+    const { useMultiFileAuthState, DisconnectReason, Browsers } = baileys;
 
-  const mySock = sock;
-  let pairingRequested = false;
-  sock.ev.on('creds.update', saveCreds);
+    ({ state, saveCreds } = await useMultiFileAuthState(AUTH_DIR));
+    emitLog('Opening WhatsApp WebSocket...');
 
-  sock.ev.on('connection.update', async (update) => {
-    if (sock !== mySock) return;
-    const { connection, lastDisconnect, qr } = update;
+    sock = makeWASocket({
+      logger: pino({ level: 'silent' }),
+      auth: state,
+      browser: Browsers.ubuntu('Chrome'),
+      connectTimeoutMs: 20000,
+      keepAliveIntervalMs: 15000,
+      markOnlineOnConnect: false
+    });
 
-    if (qr) {
-      if (cleanPhone && !state.creds.registered && !pairingRequested) {
-        pairingRequested = true;
-        try {
-          const code = await mySock.requestPairingCode(cleanPhone);
-          const formatted = code?.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
-          emitLog(`Pairing code ready for +${cleanPhone}: ${formatted}`);
-          io.emit('pairing-code', formatted);
-        } catch (err) {
-          emitLog(`Pairing code error: ${err.message}`);
-          io.emit('pairing-error', err.message);
+    mySock = sock;
+    let pairingRequested = false;
+
+    if (cleanPhone) {
+      pairingTimeout = setTimeout(() => {
+        if (!pairingRequested && sock === mySock) {
+          const msg = 'Timed out waiting for WhatsApp socket. Check internet and tap Get Code again.';
+          emitLog(msg);
+          io.emit('pairing-error', msg);
         }
-      } else if (!cleanPhone) {
-        waStatus = 'qr';
-        currentQrDataUrl = await QRCode.toDataURL(qr);
-        io.emit('wa-status', { status: waStatus, user: null, qr: currentQrDataUrl });
-        emitLog('QR Code ready.');
-      }
+      }, 22000);
     }
 
-    if (connection === 'close') {
-      const code = lastDisconnect?.error?.output?.statusCode;
-      const isFatalAuth = code === DisconnectReason.loggedOut || code === 401 || code === 405;
-      if (isFatalAuth) {
-        clearAuthDir();
-      }
-      const shouldReconnect = !isFatalAuth;
-      waStatus = 'disconnected';
-      connectedUser = null;
-      io.emit('wa-status', { status: waStatus, user: null, qr: null });
-      emitLog(`Connection closed (code ${code || 'unknown'}). Reconnect: ${shouldReconnect}`);
-      if (shouldReconnect) {
-        setTimeout(() => {
-          if (sock === mySock || sock === null) {
-            startWhatsApp(state.creds.registered ? null : cleanPhone, false);
+    sock.ev.on('creds.update', saveCreds);
+
+    sock.ev.on('connection.update', async (update) => {
+      if (sock !== mySock) return;
+      const { connection, lastDisconnect, qr } = update;
+
+      if (qr) {
+        if (pairingTimeout) {
+          clearTimeout(pairingTimeout);
+          pairingTimeout = null;
+        }
+        if (cleanPhone && !state.creds.registered && !pairingRequested) {
+          pairingRequested = true;
+          try {
+            emitLog(`Requesting pairing code for +${cleanPhone}...`);
+            const code = await mySock.requestPairingCode(cleanPhone);
+            const formatted = code?.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
+            emitLog(`Pairing code ready for +${cleanPhone}: ${formatted}`);
+            io.emit('pairing-code', formatted);
+          } catch (err) {
+            emitLog(`Pairing code error: ${err.message}`);
+            io.emit('pairing-error', err.message);
           }
-        }, 2500);
+        } else if (!cleanPhone) {
+          waStatus = 'qr';
+          currentQrDataUrl = await QRCode.toDataURL(qr);
+          io.emit('wa-status', { status: waStatus, user: null, qr: currentQrDataUrl });
+          emitLog('QR Code ready.');
+        }
       }
-    } else if (connection === 'open') {
-      waStatus = 'connected';
-      currentQrDataUrl = null;
-      cleanPhone = null;
-      connectedUser = mySock.user;
-      io.emit('wa-status', { status: waStatus, user: connectedUser, qr: null });
-      emitLog(`Connected to WhatsApp as ${connectedUser?.id?.split(':')[0] || 'Bot'}!`);
-    }
-  });
+
+      if (connection === 'close') {
+        if (pairingTimeout) {
+          clearTimeout(pairingTimeout);
+          pairingTimeout = null;
+        }
+        const code = lastDisconnect?.error?.output?.statusCode;
+        const errText = lastDisconnect?.error?.message || '';
+        const isFatalAuth = code === DisconnectReason.loggedOut || code === 401 || code === 405;
+        if (isFatalAuth) {
+          clearAuthDir();
+        }
+        const shouldReconnect = !isFatalAuth;
+        waStatus = 'disconnected';
+        connectedUser = null;
+        io.emit('wa-status', { status: waStatus, user: null, qr: null });
+        emitLog(`Connection closed (${code || 'unknown'}${errText ? ': ' + errText : ''}). Reconnect: ${shouldReconnect}`);
+        if (shouldReconnect) {
+          setTimeout(() => {
+            if (sock === mySock || sock === null) {
+              startWhatsApp(state.creds.registered ? null : cleanPhone, false).catch((e) => {
+                emitLog(`Reconnect error: ${e.message}`);
+              });
+            }
+          }, 2500);
+        }
+      } else if (connection === 'open') {
+        if (pairingTimeout) {
+          clearTimeout(pairingTimeout);
+          pairingTimeout = null;
+        }
+        waStatus = 'connected';
+        currentQrDataUrl = null;
+        cleanPhone = null;
+        connectedUser = mySock.user;
+        io.emit('wa-status', { status: waStatus, user: connectedUser, qr: null });
+        emitLog(`Connected to WhatsApp as ${connectedUser?.id?.split(':')[0] || 'Bot'}!`);
+      }
+    });
+  } catch (err) {
+    emitLog(`WhatsApp init error: ${err.message}`);
+    io.emit('pairing-error', err.message);
+    return;
+  }
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     const msg = messages[0];
@@ -710,10 +743,17 @@ app.post('/api/characters', (req, res) => {
 io.on('connection', (socket) => {
   socket.emit('wa-status', { status: waStatus, user: connectedUser, qr: currentQrDataUrl });
   socket.on('connect-qr', () => {
-    if (waStatus !== 'connected') startWhatsApp(null, true);
+    if (waStatus !== 'connected') {
+      startWhatsApp(null, true).catch((e) => emitLog(`QR error: ${e.message}`));
+    }
   });
   socket.on('connect-pairing', (phone) => {
-    if (waStatus !== 'connected') startWhatsApp(phone, true);
+    if (waStatus !== 'connected') {
+      startWhatsApp(phone, true).catch((e) => {
+        emitLog(`Pairing error: ${e.message}`);
+        io.emit('pairing-error', e.message);
+      });
+    }
   });
 });
 
