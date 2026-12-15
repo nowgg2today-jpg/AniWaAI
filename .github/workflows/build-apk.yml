@@ -27,9 +27,14 @@ jobs:
         with:
           node-version: '18'
 
-      - name: Install Node.js bot dependencies
-        working-directory: app/src/main/assets/nodejs-project
-        run: npm install --omit=dev
+      - name: Install & Pack Node.js bot engine
+        working-directory: app/src/main/assets
+        run: |
+          cd nodejs-project
+          npm install --omit=dev
+          zip -qr ../nodejs-project.zip .
+          cd ..
+          rm -rf nodejs-project
 
       - name: Download nodejs-mobile v18.20.4 Android binaries
         run: |
@@ -54,11 +59,11 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk AniWaAI-v1.0.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk AniWaAI-v1.1.apk
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0-${{ github.run_number }}
-          name: AniWa AI v1.0 (Build ${{ github.run_number }})
-          files: AniWaAI-v1.0.apk
+          tag_name: v1.1-${{ github.run_number }}
+          name: AniWa AI v1.1 (Build ${{ github.run_number }})
+          files: AniWaAI-v1.1.apk

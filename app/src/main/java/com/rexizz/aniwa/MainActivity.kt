@@ -29,6 +29,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private lateinit var loadingOverlay: LinearLayout
+    private lateinit var statusLabel: TextView
     private val handler = Handler(Looper.getMainLooper())
     private var loaded = false
 
@@ -59,19 +60,20 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        statusLabel = TextView(this).apply {
+            text = NodeService.statusText
+            setTextColor(Color.parseColor("#E9EDEF"))
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setPadding(48, 32, 48, 0)
+        }
+
         loadingOverlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(Color.parseColor("#0B141A"))
-            val spinner = ProgressBar(this@MainActivity)
-            val label = TextView(this@MainActivity).apply {
-                text = "Starting AniWa AI Engine..."
-                setTextColor(Color.parseColor("#E9EDEF"))
-                textSize = 16f
-                setPadding(0, 32, 0, 0)
-            }
-            addView(spinner)
-            addView(label)
+            addView(ProgressBar(this@MainActivity))
+            addView(statusLabel)
         }
 
         root.addView(webView)
@@ -106,22 +108,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun waitForServerAndLoad() {
         if (loaded) return
+        statusLabel.text = NodeService.statusText
         Thread {
             var ready = false
             try {
                 val conn = URL("http://127.0.0.1:3000/api/state").openConnection() as HttpURLConnection
-                conn.connectTimeout = 1000
-                conn.readTimeout = 1000
+                conn.connectTimeout = 800
+                conn.readTimeout = 800
                 if (conn.responseCode == 200) ready = true
                 conn.disconnect()
             } catch (_: Exception) {}
 
             handler.post {
+                statusLabel.text = NodeService.statusText
                 if (ready && !loaded) {
                     loaded = true
                     webView.loadUrl("http://127.0.0.1:3000/")
                 } else if (!loaded) {
-                    handler.postDelayed({ waitForServerAndLoad() }, 600)
+                    handler.postDelayed({ waitForServerAndLoad() }, 450)
                 }
             }
         }.start()

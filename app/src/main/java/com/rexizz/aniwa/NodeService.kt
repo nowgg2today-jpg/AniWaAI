@@ -12,8 +12,10 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.zip.ZipInputStream
 
 class NodeService : Service() {
 
@@ -25,9 +27,13 @@ class NodeService : Service() {
 
         @Volatile
         var started = false
+
+        @Volatile
+        var statusText = "Initializing AniWa AI..."
+
         private const val CHANNEL_ID = "aniwa_bot_channel"
         private const val NOTIF_ID = 1001
-        private const val ASSET_VERSION = "v2.1.0"
+        private const val ASSET_VERSION = "v2.1.1"
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -54,14 +60,22 @@ class NodeService : Service() {
         if (!started) {
             started = true
             Thread {
-                val nodeDir = File(filesDir, "nodejs-project")
-                val versionFile = File(nodeDir, ".asset_version")
-                if (!versionFile.exists() || versionFile.readText() != ASSET_VERSION) {
-                    copyAssetFolder("nodejs-project", nodeDir)
-                    versionFile.writeText(ASSET_VERSION)
+                try {
+                    val nodeDir = File(filesDir, "nodejs-project")
+                    val versionFile = File(nodeDir, ".asset_version")
+                    if (!versionFile.exists() || versionFile.readText() != ASSET_VERSION) {
+                        statusText = "Extracting bot engine (first launch)..."
+                        if (!nodeDir.exists()) nodeDir.mkdirs()
+                        unzipAssets("nodejs-project.zip", nodeDir)
+                        versionFile.writeText(ASSET_VERSION)
+                    }
+                    statusText = "Starting WhatsApp & AI server..."
+                    val entry = File(nodeDir, "server.js").absolutePath
+                    val code = startNodeWithArguments(arrayOf("node", entry))
+                    statusText = "Engine stopped (code $code)"
+                } catch (e: Exception) {
+                    statusText = "Startup error: ${e.message}"
                 }
-                val entry = File(nodeDir, "server.js").absolutePath
-                startNodeWithArguments(arrayOf("node", entry))
             }.start()
         }
     }
@@ -75,19 +89,25 @@ class NodeService : Service() {
         super.onDestroy()
     }
 
-    private fun copyAssetFolder(assetPath: String, targetDir: File) {
-        val list = assets.list(assetPath) ?: return
-        if (list.isEmpty()) {
-            targetDir.parentFile?.mkdirs()
-            assets.open(assetPath).use { input ->
-                FileOutputStream(targetDir).use { output ->
-                    input.copyTo(output)
+    private fun unzipAssets(zipAssetName: String, targetDir: File) {
+        val buffer = ByteArray(16384)
+        ZipInputStream(BufferedInputStream(assets.open(zipAssetName))).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val outFile = File(targetDir, entry.name)
+                if (entry.isDirectory) {
+                    outFile.mkdirs()
+                } else {
+                    outFile.parentFile?.mkdirs()
+                    FileOutputStream(outFile).use { fos ->
+                        var count: Int
+                        while (zis.read(buffer).also { count = it } != -1) {
+                            fos.write(buffer, 0, count)
+                        }
+                    }
                 }
-            }
-        } else {
-            if (!targetDir.exists()) targetDir.mkdirs()
-            for (child in list) {
-                copyAssetFolder("$assetPath/$child", File(targetDir, child))
+                zis.closeEntry()
+                entry = zis.nextEntry
             }
         }
     }
