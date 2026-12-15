@@ -2,6 +2,18 @@ process.chdir(__dirname);
 if (!globalThis.crypto) {
   globalThis.crypto = require('crypto').webcrypto;
 }
+if (!globalThis.Blob) {
+  globalThis.Blob = require('buffer').Blob;
+}
+if (!globalThis.File && globalThis.Blob) {
+  globalThis.File = class File extends globalThis.Blob {
+    constructor(parts, name, opts = {}) {
+      super(parts, opts);
+      this.name = name;
+      this.lastModified = opts.lastModified || Date.now();
+    }
+  };
+}
 
 const fs = require('fs');
 const path = require('path');
@@ -19,13 +31,13 @@ process.on('unhandledRejection', (e) => recordBootError('Rej', e));
 
 require('dotenv').config();
 const http = require('http');
+const https = require('https');
 const { execFile } = require('child_process');
 const express = require('express');
 const { Server } = require('socket.io');
 const pino = require('pino');
 const QRCode = require('qrcode');
 const yts = require('yt-search');
-const { GoogleGenAI } = require('@google/genai');
 const {
   default: makeWASocket,
   useMultiFileAuthState,
@@ -71,9 +83,46 @@ function emitLog(msg) {
   io.emit('bot-log', line);
 }
 
-function getAiClient() {
-  if (!config.geminiKey || config.geminiKey === 'your_gemini_api_key_here') return null;
-  return new GoogleGenAI({ apiKey: config.geminiKey });
+function hasValidGeminiKey() {
+  return Boolean(config.geminiKey && config.geminiKey !== 'your_gemini_api_key_here');
+}
+
+function callGeminiRest(promptText) {
+  return new Promise((resolve, reject) => {
+    const payload = JSON.stringify({
+      contents: [{ parts: [{ text: promptText }] }]
+    });
+    const req = https.request(
+      {
+        hostname: 'generativelanguage.googleapis.com',
+        path: `/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(config.geminiKey)}`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload)
+        },
+        timeout: 25000
+      },
+      (res) => {
+        let data = '';
+        res.on('data', (chunk) => (data += chunk));
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(data);
+            const text = parsed?.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (text) resolve(text.trim());
+            else reject(new Error(parsed?.error?.message || 'Empty Gemini response'));
+          } catch (e) {
+            reject(e);
+          }
+        });
+      }
+    );
+    req.on('error', reject);
+    req.on('timeout', () => { req.destroy(); reject(new Error('Gemini request timed out')); });
+    req.write(payload);
+    req.end();
+  });
 }
 
 function saveCharacters() {
@@ -100,8 +149,7 @@ function findCharacter(query) {
 }
 
 async function generateCharacterReply(char, jid, senderName, userText) {
-  const ai = getAiClient();
-  if (!ai) {
+  if (!hasValidGeminiKey()) {
     return `(Gemini API key not set yet — paste your free Gemini API key in box 2 above!)`;
   }
 
@@ -124,12 +172,7 @@ async function generateCharacterReply(char, jid, senderName, userText) {
     .filter(Boolean)
     .join('\n\n');
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-2.5-flash',
-    contents: prompt
-  });
-
-  const replyText = (response.text || '...').trim();
+  const replyText = await callGeminiRest(prompt);
   history.push({ role: 'user', sender: senderName, text: userText });
   history.push({ role: 'model', sender: char.name, text: replyText });
   if (history.length > 20) history.splice(0, history.length - 20);
@@ -546,7 +589,7 @@ app.get('/api/state', (req, res) => {
     status: waStatus,
     user: connectedUser,
     qr: currentQrDataUrl,
-    hasGeminiKey: Boolean(getAiClient()),
+    hasGeminiKey: hasValidGeminiKey(),
     characters,
     logs
   });
@@ -557,7 +600,7 @@ app.post('/api/config', (req, res) => {
   config.geminiKey = (geminiKey || '').trim();
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), 'utf8');
   emitLog(config.geminiKey ? 'Gemini API Key updated!' : 'Gemini API Key cleared.');
-  res.json({ ok: true, hasGeminiKey: Boolean(getAiClient()) });
+  res.json({ ok: true, hasGeminiKey: hasValidGeminiKey() });
 });
 
 app.post('/api/characters', (req, res) => {
