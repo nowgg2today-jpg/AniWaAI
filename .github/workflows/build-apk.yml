@@ -40,9 +40,6 @@ jobs:
           cp -r nodejs-mobile-tmp/bin app/libnode/
           rm -rf nodejs-mobile.zip nodejs-mobile-tmp
 
-      - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
       - name: Install NDK & CMake
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
