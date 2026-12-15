@@ -126,6 +126,7 @@ if (fs.existsSync(CONFIG_PATH)) {
 let characters = JSON.parse(fs.readFileSync(CHARS_PATH, 'utf8'));
 const chatStates = new Map();
 const sentMsgCharacterMap = new Map();
+const botSentMsgIds = new Set();
 const botStartTime = Date.now();
 
 let sock = null;
@@ -367,6 +368,18 @@ async function startWhatsApp(pairingPhone = null, resetAuth = false) {
     });
 
     mySock = sock;
+    const rawSend = mySock.sendMessage.bind(mySock);
+    mySock.sendMessage = async (targetJid, content, options) => {
+      const sent = await rawSend(targetJid, content, options);
+      if (sent?.key?.id) {
+        botSentMsgIds.add(sent.key.id);
+        if (botSentMsgIds.size > 500) {
+          const first = botSentMsgIds.values().next().value;
+          botSentMsgIds.delete(first);
+        }
+      }
+      return sent;
+    };
     let pairingRequested = false;
 
     if (cleanPhone) {
@@ -474,15 +487,22 @@ async function startWhatsApp(pairingPhone = null, resetAuth = false) {
     const text = body.trim();
     if (!text) return;
 
-    const isCmdOrMention = /^[./!@]/.test(text);
-    if (msg.key.fromMe && !isCmdOrMention) return;
+    if (msg.key.id && botSentMsgIds.has(msg.key.id)) return;
 
     const jid = msg.key.remoteJid;
     const isGroup = jid.endsWith('@g.us');
     const senderJid = msg.key.participant || jid;
     const senderName = msg.pushName || 'User';
-
     const chatState = getState(jid);
+
+    const myPhone = mySock.user?.id?.split(':')[0]?.split('@')[0];
+    const myLid = mySock.user?.lid?.split(':')[0]?.split('@')[0];
+    const isSelfChat = !isGroup && (
+      (myPhone && jid.startsWith(myPhone + '@')) ||
+      (myLid && jid.startsWith(myLid + '@'))
+    );
+    const isCmdOrMention = /^[./!@]/.test(text);
+    if (msg.key.fromMe && !isCmdOrMention && !isSelfChat && !chatState.chatbotOn) return;
     const quotedId = m?.extendedTextMessage?.contextInfo?.stanzaId;
 
     const sendAsChar = async (char, content) => {
@@ -707,7 +727,7 @@ async function startWhatsApp(pairingPhone = null, resetAuth = false) {
         const charId = sentMsgCharacterMap.get(quotedId);
         targetChar = characters.find((c) => c.id === charId) || null;
       }
-      if (!targetChar && chatState.chatbotOn && !msg.key.fromMe) {
+      if (!targetChar && chatState.chatbotOn) {
         const id = chatState.groupChars[Math.floor(Math.random() * chatState.groupChars.length)] || characters[0]?.id;
         targetChar = characters.find((c) => c.id === id) || null;
       }

@@ -1,6 +1,6 @@
 {
   "name": "aniwa-whatsapp-full-app",
-  "version": "2.1.6",
+  "version": "2.1.7",
   "description": "Full-stack Anime AI WhatsApp Bot + Web Control Panel (Pairing Code/QR, .chatbot on/off, Group Admin Menu).",
   "main": "server.js",
   "scripts": {

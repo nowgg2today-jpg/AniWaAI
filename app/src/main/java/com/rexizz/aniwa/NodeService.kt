@@ -33,7 +33,7 @@ class NodeService : Service() {
 
         private const val CHANNEL_ID = "aniwa_bot_channel"
         private const val NOTIF_ID = 1001
-        private const val ASSET_VERSION = "v2.1.6"
+        private const val ASSET_VERSION = "v2.1.7"
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
