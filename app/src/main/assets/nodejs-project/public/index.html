@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AniWa AI — Real WhatsApp Bot Control Panel</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="/socket.io/socket.io.js"></script>
+</head>
+<body class="bg-[#0b141a] text-[#e9edef] min-h-screen font-sans">
+  <header class="bg-[#202c33] border-b border-white/10 px-4 py-3 flex items-center justify-between">
+    <div>
+      <h1 class="text-lg font-bold text-white">AniWa AI — Real WhatsApp Control Panel</h1>
+      <p class="text-xs text-[#8696a0]">Connect WhatsApp via Pairing Code or QR • Anime AI • YouTube MP3 • Group Admins</p>
+    </div>
+    <span id="status-pill" class="px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300">Connecting...</span>
+  </header>
+
+  <main class="max-w-5xl mx-auto p-4 grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <!-- Link WhatsApp Card -->
+    <section class="rounded-2xl bg-[#202c33] border border-white/10 p-5 space-y-4">
+      <h2 class="text-base font-bold text-white">1. Connect Your Real WhatsApp</h2>
+      <div class="space-y-2">
+        <label class="block text-xs text-[#aebac1]">Option A — 8-Digit Pairing Code (Best on 1 Phone)</label>
+        <div class="flex gap-2">
+          <input id="pair-phone" type="tel" placeholder="Phone with country code (e.g. 2250700000000)" class="flex-1 px-3 py-2 rounded-xl bg-[#111b21] border border-white/10 text-sm text-white" />
+          <button id="pair-btn" class="px-4 py-2 rounded-xl bg-[#00a884] text-[#0b141a] font-bold text-sm">Get Code</button>
+        </div>
+        <div id="pair-code-box" class="hidden p-3 rounded-xl bg-[#111b21] border border-[#00a884]/40 text-center">
+          <div class="text-xs text-[#8696a0]">Enter this in WhatsApp &rarr; Linked Devices &rarr; Link with phone number:</div>
+          <div id="pair-code-val" class="text-2xl font-mono font-bold tracking-widest text-[#00a884] mt-1"></div>
+        </div>
+      </div>
+
+      <div class="pt-3 border-t border-white/10 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-xs text-[#aebac1]">Option B — Scan QR Code</span>
+          <button id="qr-btn" class="px-3 py-1.5 rounded-lg bg-[#2a3942] text-xs font-semibold text-white">Refresh QR</button>
+        </div>
+        <div id="qr-box" class="flex justify-center p-4 rounded-xl bg-[#111b21] min-h-[180px] items-center text-xs text-[#8696a0]">
+          Waiting for QR or connection...
+        </div>
+      </div>
+    </section>
+
+    <!-- Gemini API Key & Menu -->
+    <section class="rounded-2xl bg-[#202c33] border border-white/10 p-5 space-y-4">
+      <h2 class="text-base font-bold text-white">2. Gemini AI Key &amp; Bot Menu</h2>
+      <div class="space-y-2">
+        <label class="block text-xs text-[#aebac1]">Google Gemini API Key (for Anime AI Replies)</label>
+        <div class="flex gap-2">
+          <input id="gemini-key" type="password" placeholder="Paste AIza... key" class="flex-1 px-3 py-2 rounded-xl bg-[#111b21] border border-white/10 text-sm text-white" />
+          <button id="save-key-btn" class="px-4 py-2 rounded-xl bg-sky-500 text-[#0b141a] font-bold text-sm">Save</button>
+        </div>
+        <p id="key-status" class="text-xs text-[#8696a0]"></p>
+      </div>
+
+      <div class="p-3 rounded-xl bg-[#111b21] border border-white/10 text-xs space-y-1.5">
+        <div class="font-bold text-[#00a884]">WhatsApp Commands Ready:</div>
+        <div><code>.menu</code> — Full Bot Menu</div>
+        <div><code>.add gojo</code> / <code>@anya hi</code> — Anime AI in Groups</div>
+        <div><code>.play &lt;song&gt;</code> / <code>.ytmp3 &lt;url&gt;</code> — YouTube MP3</div>
+        <div><code>.admins</code> / <code>.tagall</code> / <code>.groupinfo</code> — Group Admin Tools</div>
+      </div>
+
+      <div>
+        <h3 class="text-xs font-bold text-[#aebac1] mb-1">Live Bot Logs</h3>
+        <pre id="logs" class="h-36 overflow-y-auto p-3 rounded-xl bg-[#111b21] text-[11px] text-emerald-300 font-mono whitespace-pre-wrap"></pre>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const socket = io();
+    const $ = (id) => document.getElementById(id);
+
+    function renderStatus(data) {
+      const pill = $('status-pill');
+      if (data.status === 'connected') {
+        pill.textContent = 'Connected: ' + (data.user?.id?.split(':')[0] || 'WhatsApp');
+        pill.className = 'px-3 py-1 rounded-full text-xs font-bold bg-[#00a884]/20 text-[#00a884]';
+        $('qr-box').innerHTML = '<div class="text-[#00a884] font-bold">WhatsApp Connected! Add this number to any group and type .menu</div>';
+      } else if (data.status === 'qr' && data.qr) {
+        pill.textContent = 'Scan QR Code';
+        pill.className = 'px-3 py-1 rounded-full text-xs font-bold bg-sky-500/20 text-sky-300';
+        $('qr-box').innerHTML = `<img src="${data.qr}" class="w-48 h-48 rounded-lg bg-white p-2" alt="WhatsApp QR" />`;
+      } else {
+        pill.textContent = data.status || 'Disconnected';
+        pill.className = 'px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300';
+      }
+    }
+
+    fetch('/api/state').then(r => r.json()).then(d => {
+      renderStatus(d);
+      $('key-status').textContent = d.hasGeminiKey ? 'Gemini API Key is configured.' : 'No Gemini API Key saved yet.';
+      $('logs').textContent = (d.logs || []).join('\n');
+    });
+
+    socket.on('wa-status', renderStatus);
+    socket.on('pairing-code', (code) => {
+      $('pair-code-box').classList.remove('hidden');
+      $('pair-code-val').textContent = code;
+    });
+    socket.on('bot-log', (line) => {
+      $('logs').textContent += ( $('logs').textContent ? '\n' : '' ) + line;
+      $('logs').scrollTop = $('logs').scrollHeight;
+    });
+
+    $('pair-btn').addEventListener('click', () => {
+      const phone = $('pair-phone').value.trim();
+      if (phone) socket.emit('connect-pairing', phone);
+    });
+    $('qr-btn').addEventListener('click', () => socket.emit('connect-qr'));
+    $('save-key-btn').addEventListener('click', async () => {
+      const geminiKey = $('gemini-key').value.trim();
+      const res = await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ geminiKey })
+      });
+      const data = await res.json();
+      $('key-status').textContent = data.hasGeminiKey ? 'Gemini API Key saved!' : 'Key cleared.';
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,67 @@
+name: Build AniWa AI APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Node.js 18
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Install Node.js bot dependencies
+        working-directory: app/src/main/assets/nodejs-project
+        run: npm install --omit=dev
+
+      - name: Download nodejs-mobile v18.20.4 Android binaries
+        run: |
+          curl -L -o nodejs-mobile.zip https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v18.20.4/nodejs-mobile-v18.20.4-android.zip
+          mkdir -p nodejs-mobile-tmp app/libnode
+          unzip -q nodejs-mobile.zip -d nodejs-mobile-tmp
+          cp -r nodejs-mobile-tmp/include app/libnode/
+          cp -r nodejs-mobile-tmp/bin app/libnode/
+          rm -rf nodejs-mobile.zip nodejs-mobile-tmp
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK & CMake
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;25.2.9519653" "cmake;3.22.1" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk AniWaAI-v1.0.apk
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0-${{ github.run_number }}
+          name: AniWa AI v1.0 (Build ${{ github.run_number }})
+          files: AniWaAI-v1.0.apk

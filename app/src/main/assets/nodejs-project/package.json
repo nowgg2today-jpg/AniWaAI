@@ -1,0 +1,19 @@
+{
+  "name": "aniwa-whatsapp-full-app",
+  "version": "2.1.0",
+  "description": "Full-stack Anime AI WhatsApp Bot + Web Control Panel (Pairing Code/QR, .chatbot on/off, YouTube MP3, Group Admin Menu).",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@google/genai": "^0.14.0",
+    "@whiskeysockets/baileys": "^6.7.16",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4",
+    "socket.io": "^4.8.1",
+    "yt-search": "^2.12.1"
+  }
+}
