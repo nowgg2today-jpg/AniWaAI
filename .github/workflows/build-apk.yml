@@ -59,11 +59,11 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk AniWaAI-v1.7.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk AniWaAI-v1.8.apk
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.7-${{ github.run_number }}
-          name: AniWa AI v1.7 (Build ${{ github.run_number }})
-          files: AniWaAI-v1.7.apk
+          tag_name: v1.8-${{ github.run_number }}
+          name: AniWa AI v1.8 (Build ${{ github.run_number }})
+          files: AniWaAI-v1.8.apk

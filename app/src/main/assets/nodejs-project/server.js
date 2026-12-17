@@ -155,7 +155,7 @@ function callGeminiRest(promptText) {
     const req = https.request(
       {
         hostname: 'generativelanguage.googleapis.com',
-        path: `/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(config.geminiKey)}`,
+        path: `/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(config.geminiKey)}`,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -232,11 +232,16 @@ async function generateCharacterReply(char, jid, senderName, userText) {
     .filter(Boolean)
     .join('\n\n');
 
-  const replyText = await callGeminiRest(prompt);
-  history.push({ role: 'user', sender: senderName, text: userText });
-  history.push({ role: 'model', sender: char.name, text: replyText });
-  if (history.length > 20) history.splice(0, history.length - 20);
-  return replyText;
+  try {
+    const replyText = await callGeminiRest(prompt);
+    history.push({ role: 'user', sender: senderName, text: userText });
+    history.push({ role: 'model', sender: char.name, text: replyText });
+    if (history.length > 20) history.splice(0, history.length - 20);
+    return replyText;
+  } catch (err) {
+    emitLog(`Gemini error: ${err.message}`);
+    return `(AI error: ${err.message.slice(0, 120)})`;
+  }
 }
 
 function buildMainMenu(isGroup) {
